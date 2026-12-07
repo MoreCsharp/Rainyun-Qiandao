@@ -77,6 +77,10 @@ class MultiAccountRunner:
                 settings, "captcha_retry_unlimited", base_config.captcha_retry_unlimited
             ),
             captcha_save_samples=getattr(settings, "captcha_save_samples", base_config.captcha_save_samples),
+            cap_solver_enabled=getattr(settings, "cap_solver_enabled", base_config.cap_solver_enabled),
+            cap_solver_stealth_off=getattr(
+                settings, "cap_solver_stealth_off", base_config.cap_solver_stealth_off
+            ),
         )
 
     def _create_session(self, settings: Any):

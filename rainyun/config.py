@@ -3,6 +3,7 @@
 import hashlib
 import logging
 import os
+import re
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from typing import Any, Mapping
@@ -115,6 +116,40 @@ DEFAULT_PUSH_CONFIG = {
     'WXPUSHER_UIDS': '',                # wxpusher 的 用户ID，多个用英文分号;分隔 topic_ids 与 uids 至少配置一个才行
 }
 # fmt: on
+
+
+DAILY_REWARD_ALIASES = {
+    "points": "points",
+    "point": "points",
+    "integral": "points",
+    "integrals": "points",
+    "积分": "points",
+    "500": "points",
+    "500积分": "points",
+    "500分": "points",
+    "lottery": "lottery",
+    "ticket": "lottery",
+    "tickets": "lottery",
+    "draw": "lottery",
+    "raffle": "lottery",
+    "抽奖": "lottery",
+    "抽奖券": "lottery",
+    "券": "lottery",
+}
+
+
+def normalize_daily_reward(value: Any, default: str = "points") -> str:
+    if not isinstance(value, str):
+        return default
+    raw = value.strip()
+    if not raw:
+        return default
+    key = re.sub(r"[\s_\-]+", "", raw).lower()
+    choice = DAILY_REWARD_ALIASES.get(key)
+    if choice is None:
+        logger.warning("DAILY_REWARD=%r 无法识别（可选 points / lottery），回退默认值 %s", raw, default)
+        return default
+    return choice
 
 
 def _read_str(env: Mapping[str, str], name: str, default: str) -> str:
@@ -283,6 +318,9 @@ class Config:
     push_config: dict[str, str] = field(default_factory=dict)
     notify_channels: list[dict[str, Any]] = field(default_factory=list)
     display_name: str = ""
+    daily_reward: str = "points"
+    cap_solver_enabled: bool = True
+    cap_solver_stealth_off: bool = True
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Config":
@@ -315,7 +353,9 @@ class Config:
         rainyun_user = ""
         rainyun_pwd = ""
         debug = False
-        linux_mode = _read_bool(env, "LINUX_MODE", True)
+        # 默认按当前平台推断：Windows/macOS 走有头模式 + Selenium Manager，
+        # 容器（Linux）仍是无头 + 系统 chromedriver。需要强制时用 LINUX_MODE 覆盖。
+        linux_mode = _read_bool(env, "LINUX_MODE", os.name != "nt")
         rainyun_api_key = ""
 
         auto_renew = True
@@ -326,6 +366,9 @@ class Config:
         chrome_bin = _read_str(env, "CHROME_BIN", "")
         chromedriver_path = _read_str(env, "CHROMEDRIVER_PATH", "/usr/local/bin/chromedriver")
         skip_push_title = ""
+        daily_reward = normalize_daily_reward(_read_str(env, "DAILY_REWARD", "points"))
+        cap_solver_enabled = _read_bool(env, "CAP_SOLVER_ENABLED", True)
+        cap_solver_stealth_off = _read_bool(env, "CAP_SOLVER_STEALTH_OFF", True)
 
         push_config = DEFAULT_PUSH_CONFIG.copy()
 
@@ -363,6 +406,9 @@ class Config:
             push_config=push_config,
             notify_channels=[],
             display_name="",
+            daily_reward=daily_reward,
+            cap_solver_enabled=cap_solver_enabled,
+            cap_solver_stealth_off=cap_solver_stealth_off,
         )
 
     @classmethod
@@ -421,6 +467,13 @@ class Config:
         chrome_bin = _coerce_str_value(payload.get("chrome_bin"), base.chrome_bin)
         chromedriver_path = _coerce_str_value(payload.get("chromedriver_path"), base.chromedriver_path)
         skip_push_title = _coerce_str_value(payload.get("skip_push_title"), base.skip_push_title)
+        daily_reward = normalize_daily_reward(payload.get("daily_reward"), base.daily_reward)
+        cap_solver_enabled = _coerce_bool_value(
+            payload.get("cap_solver_enabled"), base.cap_solver_enabled
+        )
+        cap_solver_stealth_off = _coerce_bool_value(
+            payload.get("cap_solver_stealth_off"), base.cap_solver_stealth_off
+        )
 
         push_config = base.push_config.copy()
         notify_channels: list[dict[str, Any]] = []
@@ -464,6 +517,9 @@ class Config:
             push_config=push_config,
             notify_channels=notify_channels,
             display_name="",
+            daily_reward=daily_reward,
+            cap_solver_enabled=cap_solver_enabled,
+            cap_solver_stealth_off=cap_solver_stealth_off,
         )
 
     @classmethod
@@ -484,6 +540,9 @@ class Config:
         captcha_retry_unlimited = base.captcha_retry_unlimited
         captcha_save_samples = base.captcha_save_samples
         skip_push_title = base.skip_push_title
+        daily_reward = base.daily_reward
+        cap_solver_enabled = base.cap_solver_enabled
+        cap_solver_stealth_off = base.cap_solver_stealth_off
         push_config = DEFAULT_PUSH_CONFIG.copy()
         notify_channels: list[dict[str, Any]] = []
 
@@ -505,6 +564,13 @@ class Config:
             )
             captcha_save_samples = getattr(settings, "captcha_save_samples", captcha_save_samples)
             skip_push_title = getattr(settings, "skip_push_title", skip_push_title)
+            daily_reward = normalize_daily_reward(
+                getattr(settings, "daily_reward", daily_reward), daily_reward
+            )
+            cap_solver_enabled = getattr(settings, "cap_solver_enabled", cap_solver_enabled)
+            cap_solver_stealth_off = getattr(
+                settings, "cap_solver_stealth_off", cap_solver_stealth_off
+            )
             notify_config = getattr(settings, "notify_config", None)
             if isinstance(notify_config, Mapping):
                 for key, value in notify_config.items():
@@ -562,6 +628,9 @@ class Config:
             push_config=push_config,
             notify_channels=notify_channels,
             display_name=display_name,
+            daily_reward=daily_reward,
+            cap_solver_enabled=cap_solver_enabled,
+            cap_solver_stealth_off=cap_solver_stealth_off,
         )
 
 
@@ -591,5 +660,8 @@ DOWNLOAD_RETRY_DELAY = _DEFAULT_CONFIG.download_retry_delay
 
 # Chrome 低内存模式（适用于 1核1G 小鸡）
 CHROME_LOW_MEMORY = _DEFAULT_CONFIG.chrome_low_memory
+
+# CAP 人机验证自动通过（cap-widget）
+CAP_SOLVER_ENABLED = _DEFAULT_CONFIG.cap_solver_enabled
 
 DEFAULT_RENEW_COST_7_DAYS = _DEFAULT_CONFIG.default_renew_cost_7_days

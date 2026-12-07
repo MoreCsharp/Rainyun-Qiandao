@@ -5,11 +5,18 @@ from selenium.webdriver.common.by import By
 # 定位符常量化 (让维护更简单)
 XPATH_CONFIG = {
     "LOGIN_BTN": "//button[@type='submit' and contains(., '登') and contains(., '录')]",
-    # “每日签到”卡片根节点（便于读取卡片级文案，降低对局部结构的依赖）
-    "SIGN_IN_CARD": "//div[contains(@class, 'card') and .//div[contains(@class, 'card-header') and .//span[contains(normalize-space(.), '每日签到')]]]",
-    # “每日签到”卡片头部（不依赖按钮存在，用于读取当前状态文案）
-    "SIGN_IN_HEADER": "//div[contains(@class, 'card-header') and .//span[contains(normalize-space(.), '每日签到')]]",
-    # “每日签到”按钮：兼容 a/button 标签与常见文案变体
+    # 新版“每日签到”独立按钮卡片（2026-11 改版：button.card-header.daily-check-in-task）
+    "SIGN_IN_TASK_BTN": "//button[contains(@class, 'daily-check-in-task')]",
+    "SIGN_IN_TASK_BADGE": "//button[contains(@class, 'daily-check-in-task')]//span[contains(@class, 'badge')]",
+    # 新版“每日签到”二选一弹窗
+    "SIGN_IN_MODAL_REWARDS": "//div[contains(@class, 'daily-check-in__rewards')]",
+    "SIGN_IN_MODAL_REWARD_BTN": "//button[contains(@class, 'daily-check-in__reward')]",
+    "SIGN_IN_MODAL_TITLE": "//h4[contains(@class, 'daily-check-in__title')]",
+    "SIGN_IN_MODAL_STATUS": "//p[contains(@class, 'daily-check-in__status')]",
+    # 兼容新旧版“每日签到”卡片根节点与头部（新版为 button.card-header，旧版为 div.card-header）
+    "SIGN_IN_CARD": "//div[contains(@class, 'card') and .//*[self::div or self::button][contains(@class, 'card-header') and .//span[contains(normalize-space(.), '每日签到')]]]",
+    "SIGN_IN_HEADER": "//*[self::div or self::button][contains(@class, 'card-header') and .//span[contains(normalize-space(.), '每日签到')]]",
+    # 旧版“每日签到”按钮：兼容 a/button 标签与常见文案变体
     "SIGN_IN_BTN": "//div[contains(@class, 'card-header') and .//span[contains(normalize-space(.), '每日签到')]]//*[self::a or self::button][contains(normalize-space(.), '领取奖励') or contains(normalize-space(.), '去完成') or contains(normalize-space(.), '去签到')]",
     # 验证码相关定位符统一为 (By, selector) 结构，避免 ID/XPath 混用
     "CAPTCHA_SUBMIT": (By.XPATH, "//div[@id='tcStatus']/div[2]/div[2]/div/div"),

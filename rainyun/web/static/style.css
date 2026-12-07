@@ -567,6 +567,24 @@ button:disabled {
   color: var(--text-secondary);
   font-size: 13px;
   padding: 8px 0;
+  /* 文案较长时允许换行，不再把右侧开关挤扁 */
+  min-width: 0;
+}
+
+/* 文案占据剩余宽度并可换行；开关保持固定尺寸不被压缩 */
+.toggle-field > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  line-height: 1.5;
+}
+
+.toggle-field .switch {
+  flex: 0 0 auto;
+}
+
+/* 长文案开关独占整行，避免在窄网格列里折成两行挤压滑块 */
+.toggle-field.full {
+  grid-column: 1 / -1;
 }
 
 .toggle {

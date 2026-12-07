@@ -611,6 +611,20 @@
                     <span class="slider"></span>
                   </label>
                 </div>
+                <div class="toggle-field">
+                  <span>CAP 人机验证自动通过</span>
+                  <label class="switch">
+                    <input id="setting-cap-solver-enabled" type="checkbox" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+                <div class="toggle-field">
+                  <span title="Cap 的 instrumentation 探针会识别 stealth.min.js 的 iframe/runtime 补丁，开启自动验证时必须跳过注入">跳过 stealth 注入</span>
+                  <label class="switch">
+                    <input id="setting-cap-solver-stealth-off" type="checkbox" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
                 <label class="field full">
                   <span>跳过推送标题（换行分隔）</span>
                   <textarea id="setting-skip-push-title" rows="3"></textarea>

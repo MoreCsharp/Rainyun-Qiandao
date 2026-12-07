@@ -120,6 +120,38 @@ RAINYUN_IMAGE=ghcr.io/jielumoon/rainyun-qiandao:v3.1.0
 | CHROME_BIN | /usr/bin/chromium | Chromium 路径 |
 | CHROMEDRIVER_PATH | /usr/bin/chromedriver | chromedriver 路径 |
 | CHROME_LOW_MEMORY | false | 低内存模式 |
+| LINUX_MODE | 按平台自动 | 无头 + 系统 chromedriver；容器里设 true，Windows/macOS 留空即可 |
+| CAP_SOLVER_ENABLED | true | 新版签到 cap-widget 人机验证自动通过 |
+| CAP_SOLVER_STEALTH_OFF | true | 跳过 stealth.min.js 注入（Cap 检测会拦 stealth 补丁） |
+
+## 新版签到 cap-widget 人机验证
+
+新版签到在点击奖励后会弹出 `cap-widget`（[Cap](https://github.com/tiagozip/cap)）人机验证。
+默认已开启自动通过，实现见 `rainyun/browser/cap_solver.py`：
+
+1. **同源内点击**：读取 shadow DOM 里 `.captcha-trigger` 的中心坐标，用 CDP
+   `Input.dispatchMouseEvent` 发真实指针（缓动轨迹 + 60~130ms 按下停留），
+   事件 `isTrusted=true`，与真人点击不可区分。
+2. **取 token**：监听冒泡到 `document` 的 `solve` 事件，或读 `cap-widget` 元素
+   的 `.token` 属性。shadow DOM 里 `input[name=cap-token]` 实测为空，不可用。
+3. **Headless 必须改 UA**：headless 默认 UA 含 `HeadlessChrome`，会被 cap 服务端
+   在 `/challenge` 阶段直接 403。`session.py` 用 `Network.setUserAgentOverride`
+   在网络层覆盖（JS 改 `navigator.userAgent` 无效），并加
+   `--disable-blink-features=AutomationControlled` 让 `navigator.webdriver` 为 false。
+4. **必须关掉 stealth.min.js**：Cap 的 instrumentation 探针会检测 iframe
+   `contentWindow` 代理与 `chrome.runtime` 伪造（`stealth_patches` 门禁），
+   命中即判机器人。故默认 `CAP_SOLVER_STEALTH_OFF=true`，stealth 注入被跳过。
+
+自动验证未通过时会抛出带原因的异常并写日志，而不是静默跳过
+（`instr_*` 类错误通常是 stealth 未关闭或非真实渲染环境导致）。
+
+### 奖励页导航的坑
+
+直接 `driver.get('/account/reward/earn')` 时 SPA 还没 hydrate，页面上会留一层骨架屏
+`div.position-absolute.bg-light.rounded-sm` 压在签到卡片中心，导致
+`element_to_be_clickable` 永远返回 False。现在 `RewardPage.open()` 先落到
+`/dashboard` 等导航栏渲染完，再点站内「赚取积分」菜单进奖励页；即使仍被遮挡，
+`_locate_daily_sign_task_button()` 会降级为「存在即可」并用 CDP 真指针点击。
 
 ## 数据与备份
 
