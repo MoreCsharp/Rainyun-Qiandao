@@ -1,0 +1,29 @@
+version: '3.8'
+
+services:
+  rainyun-qiandao:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: rainyun-qiandao:dev
+    container_name: rainyun-qiandao-dev
+    init: true  # 让 tini 作为 PID1
+    environment:
+      # Web 面板（强制开启）
+      - WEB_ENABLED=true
+      - WEB_HOST=${WEB_HOST:-0.0.0.0}
+      - WEB_PORT=${WEB_PORT:-8000}
+      - DATA_PATH=${DATA_PATH:-data/config.json}
+      # 定时模式（默认开启）
+      - CRON_MODE=true
+      # 浏览器运行环境
+      - CHROME_BIN=${CHROME_BIN:-/usr/bin/chromium}
+      - CHROMEDRIVER_PATH=${CHROMEDRIVER_PATH:-/usr/bin/chromedriver}
+      - CHROME_LOW_MEMORY=${CHROME_LOW_MEMORY:-false}
+    ports:
+      - "${WEB_PORT:-8000}:8000"
+    volumes:
+      - ./data:/app/data                    # 持久化数据
+      - ./temp:/app/temp                    # 临时文件目录
+    shm_size: '2gb'                         # Chrome 需要足够的共享内存
+    restart: "no"

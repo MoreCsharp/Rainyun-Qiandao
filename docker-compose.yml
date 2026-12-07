@@ -2,11 +2,9 @@ version: '3.8'
 
 services:
   rainyun-qiandao:
-    build: .
+    image: ${RAINYUN_IMAGE:-ghcr.io/jielumoon/rainyun-qiandao:latest}
     container_name: rainyun-qiandao
     init: true  # 让 tini 作为 PID1
-    env_file:
-      - .env
     environment:
       # Web 面板（强制开启）
       - WEB_ENABLED=true
@@ -25,4 +23,4 @@ services:
       - ./data:/app/data                    # 持久化数据
       - ./temp:/app/temp                    # 临时文件目录
     shm_size: '2gb'                         # Chrome 需要足够的共享内存
-    restart: "no"
+    restart: unless-stopped
