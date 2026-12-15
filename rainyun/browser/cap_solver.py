@@ -98,6 +98,27 @@ return (function () {
 })()
 """
 
+# 只读性能条目：cap 服务端请求是否成功，用于失败后定位是网络还是校验被拒
+_NET_JS = """
+return (function () {
+  var out = [];
+  try {
+    var list = performance.getEntriesByType('resource') || [];
+    for (var i = 0; i < list.length; i++) {
+      var e = list[i];
+      if (!e || !e.name || e.name.indexOf('cap') === -1) continue;
+      out.push({
+        url: e.name.slice(0, 160),
+        status: (typeof e.responseStatus === 'number' ? e.responseStatus : null),
+        transfer: e.transferSize || 0,
+        ms: Math.round(e.duration || 0)
+      });
+    }
+  } catch (x) {}
+  return out.slice(-8);
+})()
+"""
+
 
 @dataclass
 class CapSolveResult:
@@ -179,10 +200,10 @@ class CapWidgetSolver:
                 return CapSolveResult(attempted=True, token=token)
 
             if not state or not state.get("present"):
-                return CapSolveResult(
-                    attempted=True,
+                return self._fail(
+                    state or {},
+                    "cap-widget 已消失（未取到 token，可能已通过或弹窗被关闭）",
                     inconclusive=True,
-                    reason="cap-widget 已消失（未取到 token，可能已通过或弹窗被关闭）",
                 )
 
             if not state.get("visible") or not state.get("trigger"):
@@ -191,10 +212,10 @@ class CapWidgetSolver:
                     if invisible_since is None:
                         invisible_since = time.time()
                     elif time.time() - invisible_since > self._INVISIBLE_GRACE_SECONDS:
-                        return CapSolveResult(
-                            attempted=True,
+                        return self._fail(
+                            state,
+                            "cap-widget 已挂载但持续不可见（可能验证弹窗已关闭）",
                             inconclusive=True,
-                            reason="cap-widget 已挂载但持续不可见（可能验证弹窗已关闭）",
                         )
                 else:
                     invisible_since = None
@@ -222,17 +243,17 @@ class CapWidgetSolver:
                 return CapSolveResult(attempted=True, token=token)
 
             if not state.get("present"):
-                return CapSolveResult(
-                    attempted=True,
+                return self._fail(
+                    state,
+                    "cap-widget 已消失（未取到 token，可能已通过或弹窗被关闭）",
                     inconclusive=True,
-                    reason="cap-widget 已消失（未取到 token，可能已通过或弹窗被关闭）",
                 )
 
             if not state.get("visible"):
-                return CapSolveResult(
-                    attempted=True,
+                return self._fail(
+                    state,
+                    "cap-widget 已挂载但不可见（可能验证弹窗已关闭）",
                     inconclusive=True,
-                    reason="cap-widget 已挂载但不可见（可能验证弹窗已关闭）",
                 )
 
             if state.get("state") == "verifying":
@@ -249,10 +270,10 @@ class CapWidgetSolver:
                         logger.info("用户 %s CAP 人机验证已通过（solve() 兜底）", self.user_label)
                         return CapSolveResult(attempted=True, token=token)
                     if not state.get("present"):
-                        return CapSolveResult(
-                            attempted=True,
+                        return self._fail(
+                            state,
+                            "cap-widget 已消失（未取到 token，可能已通过或弹窗被关闭）",
                             inconclusive=True,
-                            reason="cap-widget 已消失（未取到 token，可能已通过或弹窗被关闭）",
                         )
 
             errors = state.get("errors") or []
@@ -280,7 +301,10 @@ class CapWidgetSolver:
             # 重新加载页面内 widget 引用，避免旧节点失效
             self.ctx.driver.execute_script(_HOOK_JS)
 
-        return CapSolveResult(attempted=True, reason=last_error or "CAP 人机验证未在限定次数内通过")
+        return self._fail(
+            self._read_state() or {},
+            "CAP 人机验证未在限定次数内通过",
+        )
 
     def cleanup(self) -> None:
         """清理注入的临时状态，避免污染后续页面。"""
@@ -368,6 +392,31 @@ class CapWidgetSolver:
         if isinstance(token, str) and token.strip():
             return token.strip()
         return None
+
+    @staticmethod
+    def _describe_errors(state: dict) -> str:
+        errors = state.get("errors") or []
+        if not errors:
+            return ""
+        last = errors[-1] or []
+        code = str(last[0] or "") if len(last) > 0 else ""
+        message = str(last[1] or "") if len(last) > 1 else ""
+        return " ".join(part for part in (code, message) if part).strip()
+
+    def _log_cap_network(self) -> None:
+        try:
+            entries = self.ctx.driver.execute_script(_NET_JS) or []
+        except WebDriverException:
+            return
+        if entries:
+            logger.info("用户 %s CAP 相关请求: %s", self.user_label, entries)
+
+    def _fail(self, state: dict, reason: str, inconclusive: bool = False) -> CapSolveResult:
+        detail = self._describe_errors(state)
+        if detail:
+            reason = f"{reason}（CAP 错误: {detail}）"
+        self._log_cap_network()
+        return CapSolveResult(attempted=True, reason=reason, inconclusive=inconclusive)
 
     def _invoke_solve(self) -> bool:
         """兜底：直接调用 cap-widget 自身的 solve()。
