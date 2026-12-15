@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import random
 import time
 from dataclasses import dataclass
@@ -233,9 +234,12 @@ class CapWidgetSolver:
 
     # 单次按下/抬起之间的停留，避免 0ms 瞬发被行为分析标记
     _PRESS_DELAY = (0.06, 0.13)
-    # 指针轨迹步数与单步间隔
-    _MOVE_STEPS = (10, 18)
-    _MOVE_DELAY = (0.012, 0.03)
+    # 指针轨迹步数与单步间隔：步数太少（<30）时按压前 1s 内移动点不够，
+    # cap 行为分析会把「少步数缓动直线」判为 CDP 合成
+    _MOVE_STEPS = (30, 50)
+    _MOVE_DELAY = (0.012, 0.035)
+    # 移动结束到按下之间的停顿
+    _PRE_PRESS_DELAY = (0.18, 0.42)
     # 点击后等待出 token 的时间
     _TOKEN_WAIT_SECONDS = 12
     _MAX_ATTEMPTS = 3
@@ -626,7 +630,12 @@ class CapWidgetSolver:
         x, y = trigger.get("x"), trigger.get("y")
         if x is None or y is None:
             return
-        if not self._click_with_cdp(x, y):
+        w = float(trigger.get("w") or 0)
+        h = float(trigger.get("h") or 0)
+        # 不点正中：cap 的 agentFromTrace 会标记 exactCenter，随机偏移仍在触发区内
+        tx = x + (random.uniform(-0.26, 0.26) * w if w else 0.0)
+        ty = y + (random.uniform(-0.26, 0.26) * h if h else 0.0)
+        if not self._click_with_cdp(tx, ty):
             self._click_with_actions(x, y)
 
     def _click_with_cdp(self, x: float, y: float) -> bool:
@@ -636,20 +645,30 @@ class CapWidgetSolver:
         start_x = x - random.uniform(120, 260)
         start_y = y + random.uniform(60, 140)
         steps = random.randint(*self._MOVE_STEPS)
+        dx, dy = x - start_x, y - start_y
+        length = math.hypot(dx, dy) or 1.0
+        px, py = -dy / length, dx / length
+        bend = random.uniform(25, 70) * random.choice((-1, 1))
+        ctrl_x = (start_x + x) / 2 + px * bend
+        ctrl_y = (start_y + y) / 2 + py * bend
         try:
             self._dispatch_mouse(driver, "mouseMoved", start_x, start_y)
             for index in range(1, steps + 1):
                 t = index / steps
                 eased = t * t * (3 - 2 * t)
+                # 二次贝塞尔弧线 + 步间抖动：避开直线/多项式轨迹特征
+                inv = 1 - eased
+                bx = inv * inv * start_x + 2 * inv * eased * ctrl_x + eased * eased * x
+                by = inv * inv * start_y + 2 * inv * eased * ctrl_y + eased * eased * y
                 self._dispatch_mouse(
                     driver,
                     "mouseMoved",
-                    start_x + (x - start_x) * eased + random.uniform(-1.2, 1.2),
-                    start_y + (y - start_y) * eased + random.uniform(-1.2, 1.2),
+                    bx + random.uniform(-1.5, 1.5),
+                    by + random.uniform(-1.5, 1.5),
                 )
                 time.sleep(random.uniform(*self._MOVE_DELAY))
             self._dispatch_mouse(driver, "mouseMoved", x, y)
-            time.sleep(random.uniform(0.05, 0.12))
+            time.sleep(random.uniform(*self._PRE_PRESS_DELAY))
             self._dispatch_mouse(driver, "mousePressed", x, y, buttons=1, click_count=1)
             time.sleep(random.uniform(*self._PRESS_DELAY))
             self._dispatch_mouse(driver, "mouseReleased", x, y, buttons=0, click_count=1)

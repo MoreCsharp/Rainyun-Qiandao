@@ -195,18 +195,68 @@ class BrowserSession:
         cap 服务端会按 User-Agent 判环境：headless 默认 UA 含 ``HeadlessChrome``，
         连 ``/challenge`` 都会被 403 拒掉。JS 层改 ``navigator.userAgent`` 不影响
         实际请求头，必须用 ``Network.setUserAgentOverride``。
+
+        覆盖 UA 时必须同时给出 ``userAgentMetadata``（UA-CH 的 brands /
+        fullVersionList / platform 等）。只传 userAgent 会把
+        ``navigator.userAgentData.brands`` 清空，cap 的 instrumentation 探针会
+        记录 ``ua_hints_blank``，服务端据此返回 ``Blocked by instrumentation``。
+        语言也必须写成 ``zh-CN,zh``：写成 ``zh-CN,zh;q=0.9`` 时主页面
+        ``navigator.languages`` 会与 Worker 内的值不一致，触发 ``worker_mismatch``。
         """
 
-        ua = self._resolve_user_agent(driver)
+        major, full_version = self._resolve_browser_version(driver)
+        ua = _DESKTOP_UA.format(major=major)
+        user_agent_metadata = {
+            "brands": [
+                {"brand": "Chromium", "version": major},
+                {"brand": "Not.A/Brand", "version": "24"},
+                {"brand": "Google Chrome", "version": major},
+            ],
+            "fullVersionList": [
+                {"brand": "Chromium", "version": full_version},
+                {"brand": "Not.A/Brand", "version": "24.0.0.0"},
+                {"brand": "Google Chrome", "version": full_version},
+            ],
+            "platform": "Windows",
+            "platformVersion": "15.0.0",
+            "architecture": "x86",
+            "model": "",
+            "mobile": False,
+            "bitness": "64",
+            "wow64": False,
+        }
         try:
             driver.execute_cdp_cmd("Network.enable", {})
             driver.execute_cdp_cmd(
                 "Network.setUserAgentOverride",
-                {"userAgent": ua, "acceptLanguage": "zh-CN,zh;q=0.9", "platform": "Win32"},
+                {
+                    "userAgent": ua,
+                    "acceptLanguage": "zh-CN,zh",
+                    "platform": "Win32",
+                    "userAgentMetadata": user_agent_metadata,
+                },
             )
             logger.debug("已应用网络层 UA 覆盖: %s", ua)
         except Exception as exc:
             logger.warning("网络层 UA 覆盖失败，cap 人机验证可能直接失败: %s", exc)
+
+        # headless 默认 screen 为 800x600，而窗口是 1440x900，cap 会判
+        # window_exceeds_screen。用设备指标覆盖把 screen/viewport 对齐，
+        # 与 --window-size=1440,900 保持一致。
+        try:
+            driver.execute_cdp_cmd(
+                "Emulation.setDeviceMetricsOverride",
+                {
+                    "width": 1440,
+                    "height": 813,
+                    "deviceScaleFactor": 1,
+                    "mobile": False,
+                    "screenWidth": 1920,
+                    "screenHeight": 1080,
+                },
+            )
+        except Exception as exc:
+            logger.warning("设备指标覆盖失败，cap 人机验证可能失败: %s", exc)
 
         # 注入 cap instrumentation 对抗脚本：webdriver 必须为 false（不能缺失），
         # 同时清理 headless 无焦点窗口签名与 ChromeDriver 残留变量
@@ -219,15 +269,24 @@ class BrowserSession:
             logger.warning("cap 环境对抗脚本注入失败: %s", exc)
 
     def _resolve_user_agent(self, driver: WebDriver) -> str:
-        major = "140"
+        major, _ = self._resolve_browser_version(driver)
+        return _DESKTOP_UA.format(major=major)
+
+    def _resolve_browser_version(self, driver: WebDriver) -> tuple[str, str]:
+        """返回 (major, full_version)，解析失败时回退到 140。"""
+        major, full_version = "140", "140.0.0.0"
         try:
-            raw = driver.capabilities.get("browserVersion") or ""
-            digits = "".join(ch for ch in str(raw).split(".")[0] if ch.isdigit())
-            if digits:
-                major = digits
+            raw = str(driver.capabilities.get("browserVersion") or "").strip()
+            parts = raw.split(".")
+            if parts and parts[0].isdigit():
+                major = parts[0]
+                if all(part.isdigit() for part in parts) and 1 <= len(parts) <= 4:
+                    full_version = raw
+                else:
+                    full_version = f"{major}.0.0.0"
         except Exception:
             pass
-        return _DESKTOP_UA.format(major=major)
+        return major, full_version
 
     def _apply_stealth(self, driver: WebDriver) -> None:
         """注入 stealth.min.js。
