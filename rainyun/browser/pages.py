@@ -131,7 +131,11 @@ class RewardPage:
     _DAILY_SIGN_CLAIM_TEXTS = ("领取奖励", "去完成", "去签到")
     _DAILY_SIGN_CLAIM_XPATH = "//*[self::a or self::button][contains(normalize-space(.), '领取奖励') or contains(normalize-space(.), '去完成') or contains(normalize-space(.), '去签到')]"
     # 只在“每日签到”模块或弹窗内匹配这些文案，避免“已完成”在其他任务卡片出现导致误判
-    _DAILY_SIGN_DONE_PATTERNS = ("今日已签到", "已完成", "已领取", "已签到", "明日再来")
+    _DAILY_SIGN_DONE_PATTERNS = ("今日已签到", "已完成", "已领取", "已签到", "明日再来", "明天再来")
+    # 2026-12 改版新增的前置条件：手机号与微信必须同时绑定，否则签到给不出奖励
+    _DAILY_SIGN_BIND_HINT = "签到前请先绑定"
+    _DAILY_SIGN_BIND_BADGE = "需绑定"
+    _DAILY_SIGN_BIND_ADVICE = "雨云新版签到要求账号同时绑定手机号与微信，请先到 账号设置 补全后重试"
     _DAILY_REWARD_KEYWORDS = {
         "points": ("500积分", "积分"),
         "lottery": ("抽奖券", "抽奖"),
@@ -143,7 +147,10 @@ class RewardPage:
     _CAP_WIDGET_CSS = "cap-widget"
     _DAILY_SIGN_SECTION_WAIT_SECONDS = 25
     _DAILY_SIGN_MODAL_WAIT_SECONDS = 15
-    _DAILY_SIGN_DONE_WAIT_SECONDS = 12
+    # 新版点奖励后必须先过 cap 人机验证才会提交签到请求，确认态要留够时间
+    _DAILY_SIGN_DONE_WAIT_SECONDS = 20
+    # cap 对话框是点击奖励后才挂载的，首次要拉 chunk + 创建 shadow DOM
+    _CAP_DIALOG_WAIT_SECONDS = 20
 
     def __init__(self, ctx: RuntimeContext, captcha_handler: CaptchaHandler) -> None:
         self.ctx = ctx
@@ -334,15 +341,18 @@ class RewardPage:
         except Exception:
             return False
 
-    def _solve_cap_widget(self, user_label: str, stage: str) -> None:
+    def _solve_cap_widget(self, user_label: str, stage: str, timeout: int | None = None) -> None:
         """检测并通过 cap-widget 人机验证；未出现则直接返回。
 
         旧实现命中即抛异常中断签到。现在交给人机验证求解器自动点击，失败才上抛。
+
+        ``timeout`` 是等待 cap 组件出现的秒数：点击奖励后对话框才挂载，
+        首次还要现拉验证库 chunk，按默认 8 秒容易误判成“未触发验证”。
         """
 
         solver = CapWidgetSolver(self.ctx)
         try:
-            result = solver.solve_if_present()
+            result = solver.solve_if_present(timeout=timeout)
         finally:
             solver.cleanup()
 
@@ -366,6 +376,26 @@ class RewardPage:
             result.reason or "未知原因",
         )
         raise Exception(f"签到触发了雨云 CAP 人机验证 (cap-widget)，自动验证未通过：{result.reason}")
+
+    def _wait_cap_widget_closed(self, user_label: str, timeout: int = 15) -> bool:
+        """等待 cap 验证对话框关闭。
+
+        验证通过后前端才会带 cap_token 提交签到请求并关闭对话框；组件仍挂着
+        通常意味着请求还没发出，此时继续等完成态只会拿到误判。
+        """
+
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if not self._has_cap_widget():
+                return True
+            time.sleep(0.4)
+
+        logger.warning(
+            "用户 %s CAP 验证组件在 %s 秒内未关闭，签到请求可能尚未提交",
+            user_label,
+            timeout,
+        )
+        return False
 
     def _has_cap_widget(self) -> bool:
         try:
@@ -426,6 +456,36 @@ class RewardPage:
         title = self._read_first_text(XPATH_CONFIG["SIGN_IN_MODAL_TITLE"])
         status = self._read_first_text(XPATH_CONFIG["SIGN_IN_MODAL_STATUS"])
         return " ".join(part for part in (title, status) if part).strip()
+
+    def _detect_daily_sign_bind_tip(self) -> str:
+        """检测 2026-12 改版新增的签到前置条件提示。
+
+        新版父组件把 bindTip 直接下发给弹窗：标题变成「签到前请先绑定手机号 /
+        签到前请先绑定微信 / 签到前请先绑定手机号和微信」，两颗奖励按钮同时
+        disabled，卡片徽标变成「需绑定」。此时点击奖励不会有任何反应，
+        必须显式识别并给出可操作错误，避免白等到超时。
+        """
+
+        tip = self._read_first_text(XPATH_CONFIG["SIGN_IN_MODAL_BIND_TIP"])
+        if tip:
+            return tip
+
+        try:
+            if self.ctx.driver.find_elements(By.XPATH, XPATH_CONFIG["SIGN_IN_TASK_BADGE_BIND"]):
+                return self._get_daily_sign_badge_text() or self._DAILY_SIGN_BIND_BADGE
+        except Exception:
+            pass
+
+        for text in (
+            self._get_daily_sign_modal_text(),
+            self._get_daily_sign_badge_text(),
+            self._get_daily_sign_header_text(),
+        ):
+            if not text:
+                continue
+            if self._DAILY_SIGN_BIND_HINT in text or self._DAILY_SIGN_BIND_BADGE in text:
+                return text
+        return ""
 
     def _get_daily_sign_header_text(self) -> str:
         """读取“每日签到”卡片头部可见文本。
@@ -627,6 +687,8 @@ class RewardPage:
         def _modal_ready(driver):
             if self._match_done_pattern(self._get_daily_sign_modal_text()):
                 return "done"
+            if self._detect_daily_sign_bind_tip():
+                return "need_bind"
             buttons = driver.find_elements(By.XPATH, XPATH_CONFIG["SIGN_IN_MODAL_REWARD_BTN"])
             if buttons:
                 return buttons
@@ -658,10 +720,34 @@ class RewardPage:
                 "earned": earned,
             }
 
+        if ready_result == "need_bind":
+            bind_tip = self._detect_daily_sign_bind_tip() or "需绑定手机号和微信"
+            logger.error(
+                "用户 %s 每日签到被前置条件拦截: page_hint=%s", user_label, bind_tip
+            )
+            raise Exception(f"账号不满足雨云签到前置条件（{bind_tip}）：{self._DAILY_SIGN_BIND_ADVICE}")
+
         reward_choice = getattr(self.ctx.config, "daily_reward", "points") or "points"
         reward_btn, matched = self._pick_daily_reward_button(ready_result, reward_choice, user_label)
         if reward_btn is None:
             raise Exception("每日签到弹窗中未找到可用的奖励按钮")
+
+        disabled_count = 0
+        for btn in ready_result:
+            try:
+                if btn.get_attribute("disabled") is not None:
+                    disabled_count += 1
+            except Exception:
+                pass
+        if disabled_count and disabled_count == len(ready_result):
+            bind_tip = self._detect_daily_sign_bind_tip() or "未识别到具体原因"
+            logger.error(
+                "用户 %s 每日签到奖励按钮全部禁用（%s 个）: page_hint=%s",
+                user_label,
+                disabled_count,
+                bind_tip,
+            )
+            raise Exception(f"每日签到奖励按钮不可点击（页面提示：{bind_tip}）：{self._DAILY_SIGN_BIND_ADVICE}")
 
         try:
             btn_text = re.sub(
@@ -677,6 +763,13 @@ class RewardPage:
             "" if matched else ", 未命中已回退",
         )
         self._click_element(reward_btn)
+
+        # 2026-12 改版：submitTask 以 required=true 调用，点奖励后必定弹出 cap 对话框，
+        # 通过验证才会带 cap_token 提交签到请求，这里同步等完整轮，避免外层误判超时。
+        self._solve_cap_widget(
+            user_label, stage="after_reward_click", timeout=self._CAP_DIALOG_WAIT_SECONDS
+        )
+        self._wait_cap_widget_closed(user_label)
         return None
 
     def handle_daily_reward(self, start_points: int) -> dict:
@@ -730,6 +823,11 @@ class RewardPage:
                 "earned": earned,
             }
 
+        bind_tip = self._detect_daily_sign_bind_tip()
+        if bind_tip:
+            logger.error("用户 %s 每日签到未开始即被前置条件拦截: page_hint=%s", user_label, bind_tip)
+            raise Exception(f"账号不满足雨云签到前置条件（{bind_tip}）：{self._DAILY_SIGN_BIND_ADVICE}")
+
         is_new_ui = self._is_new_daily_sign_ui()
         if is_new_ui:
             early_result = self._handle_new_daily_sign_modal(user_label, start_points)
@@ -770,7 +868,8 @@ class RewardPage:
                     raise Exception("未找到每日签到按钮（模块仍显示可领取），可能是页面渲染延迟或结构变更")
                 raise Exception("未找到每日签到按钮，且未检测到已签到状态，可能页面结构已变更")
 
-        self._solve_cap_widget(user_label, stage="after_claim_click")
+        # 新版已在点奖励后同步完成 cap 求解，这里是兜底：组件通常已消失，短等即可
+        self._solve_cap_widget(user_label, stage="after_claim_click", timeout=3)
 
         logger.info(f"用户 {user_label} 检查验证码状态")
         try:

@@ -13,6 +13,10 @@ XPATH_CONFIG = {
     "SIGN_IN_MODAL_REWARD_BTN": "//button[contains(@class, 'daily-check-in__reward')]",
     "SIGN_IN_MODAL_TITLE": "//h4[contains(@class, 'daily-check-in__title')]",
     "SIGN_IN_MODAL_STATUS": "//p[contains(@class, 'daily-check-in__status')]",
+    # 2026-12 改版：签到前置条件由父组件 bindTip 下发，弹窗标题直接变成
+    # “签到前请先绑定手机号 / 微信”，两颗奖励按钮同时 disabled
+    "SIGN_IN_MODAL_BIND_TIP": "//*[contains(@class, 'daily-check-in__title') or contains(@class, 'daily-check-in__status')][contains(normalize-space(.), '签到前请先绑定')]",
+    "SIGN_IN_TASK_BADGE_BIND": "//button[contains(@class, 'daily-check-in-task')]//span[contains(@class, 'badge') and contains(normalize-space(.), '需绑定')]",
     # 兼容新旧版“每日签到”卡片根节点与头部（新版为 button.card-header，旧版为 div.card-header）
     "SIGN_IN_CARD": "//div[contains(@class, 'card') and .//*[self::div or self::button][contains(@class, 'card-header') and .//span[contains(normalize-space(.), '每日签到')]]]",
     "SIGN_IN_HEADER": "//*[self::div or self::button][contains(@class, 'card-header') and .//span[contains(normalize-space(.), '每日签到')]]",
