@@ -357,7 +357,12 @@ class RewardPage:
             solver.cleanup()
 
         if not result.attempted:
-            logger.info(f"用户 {user_label} 未触发 CAP 人机验证（stage={stage}）")
+            logger.info(
+                "用户 %s 未触发 CAP 人机验证（stage=%s）%s",
+                user_label,
+                stage,
+                f"：{result.reason}" if result.reason else "",
+            )
             return
 
         if result.solved:
@@ -366,6 +371,17 @@ class RewardPage:
                 user_label,
                 stage,
                 result.token[:18] if result.token else "",
+            )
+            return
+
+        if result.inconclusive:
+            # 组件在等待期间被移除（例如弹窗自己关了），不能断定验证失败；
+            # 交给后续签到完成态/积分变化判定，避免把已通过当成失败上报。
+            logger.warning(
+                "用户 %s CAP 人机验证结果不确定: stage=%s, reason=%s",
+                user_label,
+                stage,
+                result.reason or "未知原因",
             )
             return
 

@@ -46,16 +46,16 @@ if (!window.__rainyunCapHook) {
 # 注意：WebDriver 把脚本包进函数体执行，必须显式 return 才能拿到值
 _STATE_JS = """
 return (function () {
+  var hook = window.__rainyunCapHook || {tokens: [], errors: []};
+  var tokens = (hook.tokens || []).slice(-1);
+  var errors = (hook.errors || []).slice(-1);
   var list = document.querySelectorAll('cap-widget');
-  if (!list.length) return {present: false};
+  if (!list.length) return {present: false, tokens: tokens, errors: errors};
   var host = null;
   for (var i = 0; i < list.length; i++) {
     var r0 = list[i].getBoundingClientRect();
     if (r0.width > 0 && r0.height > 0) { host = list[i]; break; }
   }
-  var hook = window.__rainyunCapHook || {tokens: [], errors: []};
-  var tokens = (hook.tokens || []).slice(-1);
-  var errors = (hook.errors || []).slice(-1);
   if (!host) {
     var any = list[0];
     return {
@@ -66,7 +66,7 @@ return (function () {
   }
   var sr = host.shadowRoot;
   var trigger = sr && sr.querySelector('.captcha-trigger');
-  var label = sr && sr.querySelector('.label');
+  var label = sr && (sr.querySelector('.label.active') || sr.querySelector('.label'));
   var captcha = sr && sr.querySelector('.captcha');
   var rect = trigger ? trigger.getBoundingClientRect() : null;
   // widget 可能在视口外（长页面/弹窗动画中），先滚进视野再取坐标
@@ -106,6 +106,7 @@ class CapSolveResult:
     attempted: bool
     token: str | None = None
     reason: str = ""
+    inconclusive: bool = False
 
     @property
     def solved(self) -> bool:
@@ -125,6 +126,8 @@ class CapWidgetSolver:
     _MAX_ATTEMPTS = 3
     # 判定 widget 出现的最长等待
     _APPEAR_WAIT_SECONDS = 8
+    # 组件挂载但不可见持续多久后判定为「弹窗已关闭」，按不确定处理
+    _INVISIBLE_GRACE_SECONDS = 2.0
 
     def __init__(self, ctx: "RuntimeContext") -> None:
         self.ctx = ctx
@@ -145,57 +148,113 @@ class CapWidgetSolver:
             return CapSolveResult(attempted=False)
 
         state = self._wait_widget(deadline_seconds=timeout or self._APPEAR_WAIT_SECONDS)
-        if not state or not state.get("present") or not state.get("visible"):
+        if not state or not state.get("present"):
             # 组件可能只是被预挂载但尚未显示（弹窗未打开），此时不算触发验证
+            return CapSolveResult(attempted=False)
+
+        token = self._token_of(state)
+        if not state.get("visible"):
+            if token:
+                return CapSolveResult(attempted=True, token=token)
             return CapSolveResult(attempted=False)
 
         logger.info("用户 %s 检测到雨云 CAP 人机验证组件 (cap-widget)，开始自动验证", self.user_label)
         self._install_hook()
 
         # 页面加载即预解时可能已经拿到 token，直接复用
-        token = self._token_of(state)
         if token:
             logger.info("用户 %s 命中 CAP 预解缓存，无需点击", self.user_label)
             return CapSolveResult(attempted=True, token=token)
 
         last_error = ""
-        for attempt in range(1, self._MAX_ATTEMPTS + 1):
-            state = self._read_state()
-            if not state or not state.get("present"):
-                return CapSolveResult(attempted=True, reason="cap-widget 已消失，判定无需验证")
-
+        attempts = 0
+        fallback_used = False
+        invisible_since: float | None = None
+        hard_deadline = time.time() + self._TOKEN_WAIT_SECONDS * self._MAX_ATTEMPTS
+        while time.time() < hard_deadline:
+            state = self._read_state() or {}
             token = self._token_of(state)
             if token:
-                logger.info("用户 %s CAP 验证已通过（第 %s 次尝试前取到 token）", self.user_label, attempt)
+                logger.info("用户 %s CAP 验证已通过（第 %s 次尝试前取到 token）", self.user_label, attempts + 1)
                 return CapSolveResult(attempted=True, token=token)
+
+            if not state or not state.get("present"):
+                return CapSolveResult(
+                    attempted=True,
+                    inconclusive=True,
+                    reason="cap-widget 已消失（未取到 token，可能已通过或弹窗被关闭）",
+                )
 
             if not state.get("visible") or not state.get("trigger"):
-                time.sleep(0.5)
+                # 组件还在但不可见：多半是验证弹窗正在关闭或已完成，短时间仍不可见按不确定处理
+                if not state.get("visible"):
+                    if invisible_since is None:
+                        invisible_since = time.time()
+                    elif time.time() - invisible_since > self._INVISIBLE_GRACE_SECONDS:
+                        return CapSolveResult(
+                            attempted=True,
+                            inconclusive=True,
+                            reason="cap-widget 已挂载但持续不可见（可能验证弹窗已关闭）",
+                        )
+                else:
+                    invisible_since = None
+                time.sleep(0.4)
+                continue
+            invisible_since = None
+
+            if state.get("disabled"):
+                logger.debug("cap-widget 尚处于 disabled，等待可点击")
+                time.sleep(0.4)
                 continue
 
-            if state.get("onTop") is False and attempt < self._MAX_ATTEMPTS:
-                # 弹窗遮罩或浮层压在 widget 上，点击可能落到别的元素，先等布局稳定
-                logger.debug("cap-widget 被其他元素遮挡，等待重新布局（第 %s 次）", attempt)
-                time.sleep(0.6)
-                continue
+            if state.get("state") != "verifying":
+                if state.get("onTop") is False and attempts < self._MAX_ATTEMPTS:
+                    # 弹窗遮罩或浮层压在 widget 上，点击可能落到别的元素，先等布局稳定
+                    logger.debug("cap-widget 被其他元素遮挡，等待重新布局（第 %s 次）", attempts + 1)
+                    time.sleep(0.6)
+                    continue
+                self._click_trigger(state)
+                attempts += 1
 
-            self._click_trigger(state)
-            token = self._wait_token(seconds=self._TOKEN_WAIT_SECONDS)
+            token, state = self._await_outcome(self._TOKEN_WAIT_SECONDS)
             if token:
-                logger.info("用户 %s CAP 人机验证已自动通过，耗时第 %s 次尝试", self.user_label, attempt)
+                logger.info("用户 %s CAP 人机验证已自动通过，耗时第 %s 次尝试", self.user_label, attempts)
                 return CapSolveResult(attempted=True, token=token)
 
-            if attempt == self._MAX_ATTEMPTS:
-                # 指针点击没生效（例如 widget 仍处于 disabled 或指针落点被吃掉），
-                # 最后退一步直接调用组件自身 solve()，等价于用户点了一下
-                logger.debug("用户 %s 指针点击未出 token，尝试调用 widget.solve() 兜底", self.user_label)
+            if not state.get("present"):
+                return CapSolveResult(
+                    attempted=True,
+                    inconclusive=True,
+                    reason="cap-widget 已消失（未取到 token，可能已通过或弹窗被关闭）",
+                )
+
+            if not state.get("visible"):
+                return CapSolveResult(
+                    attempted=True,
+                    inconclusive=True,
+                    reason="cap-widget 已挂载但不可见（可能验证弹窗已关闭）",
+                )
+
+            if state.get("state") == "verifying":
+                # 组件仍在计算 challenge，继续等下一轮，不再重复点击
+                continue
+
+            # 点击后组件没进入验证态（data-state 为空），直接调用原生 solve() 兜底
+            if not state.get("state") and not fallback_used and state.get("visible"):
+                fallback_used = True
+                logger.debug("用户 %s 点击后组件未进入验证态，调用 widget.solve() 兜底", self.user_label)
                 if self._invoke_solve():
-                    token = self._wait_token(seconds=self._TOKEN_WAIT_SECONDS)
+                    token, state = self._await_outcome(self._TOKEN_WAIT_SECONDS)
                     if token:
                         logger.info("用户 %s CAP 人机验证已通过（solve() 兜底）", self.user_label)
                         return CapSolveResult(attempted=True, token=token)
+                    if not state.get("present"):
+                        return CapSolveResult(
+                            attempted=True,
+                            inconclusive=True,
+                            reason="cap-widget 已消失（未取到 token，可能已通过或弹窗被关闭）",
+                        )
 
-            state = self._read_state() or {}
             errors = state.get("errors") or []
             if errors:
                 last_error = " ".join(part for part in errors[-1] if part).strip()
@@ -203,7 +262,7 @@ class CapWidgetSolver:
             logger.warning(
                 "用户 %s 第 %s 次 CAP 自动验证未通过: label=%s, state=%s, error=%s",
                 self.user_label,
-                attempt,
+                attempts,
                 label,
                 state.get("state"),
                 last_error or "-",
@@ -268,19 +327,32 @@ class CapWidgetSolver:
             time.sleep(0.3)
         return self._read_state()
 
-    def _wait_token(self, seconds: int | None = None) -> str | None:
+    def _await_outcome(self, seconds: int | None = None) -> tuple[str | None, dict]:
+        """轮询一次点击后的验证结果，返回 (token, 最后一次 state)。"""
+
         deadline = time.time() + (seconds or self._TOKEN_WAIT_SECONDS)
+        state: dict = {}
+        invisible_since: float | None = None
         while time.time() < deadline:
-            state = self._read_state()
-            if state:
-                token = self._token_of(state)
-                if token:
-                    return token
-                # 出现明确错误时不必等满超时
-                if state.get("errors") and self._is_terminal_error(state):
-                    return None
+            state = self._read_state() or {}
+            token = self._token_of(state)
+            if token:
+                return token, state
+            if not state.get("present"):
+                return None, state
+            if not state.get("visible"):
+                # 弹窗关闭/组件隐藏时不必等满超时，交给上层按「不确定」处理
+                if invisible_since is None:
+                    invisible_since = time.time()
+                elif time.time() - invisible_since > self._INVISIBLE_GRACE_SECONDS:
+                    return None, state
+            else:
+                invisible_since = None
+            # 出现明确错误时不必等满超时
+            if state.get("errors") and self._is_terminal_error(state):
+                return None, state
             time.sleep(0.25)
-        return None
+        return None, state
 
     @staticmethod
     def _is_terminal_error(state: dict) -> bool:
