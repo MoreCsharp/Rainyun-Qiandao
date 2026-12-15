@@ -16,7 +16,7 @@
 
 ```bash
 # 1. 下载部署文件
-curl -O https://raw.githubusercontent.com/Jielumoon/Rainyun-Qiandao/main/docker-compose.yml
+curl -O https://raw.githubusercontent.com/MoreCsharp/Rainyun-Qiandao/main/docker-compose.yml
 
 # 2. 启动
 docker compose up -d
@@ -32,13 +32,13 @@ http://localhost:8000
 默认镜像：
 
 ```text
-ghcr.io/jielumoon/rainyun-qiandao:latest
+ghcr.io/morecsharp/rainyun-qiandao:latest
 ```
 
 如需指定镜像版本，可在启动前设置：
 
 ```bash
-RAINYUN_IMAGE=ghcr.io/jielumoon/rainyun-qiandao:<tag> docker compose up -d
+RAINYUN_IMAGE=ghcr.io/morecsharp/rainyun-qiandao:<tag> docker compose up -d
 ```
 
 ## 开发构建
@@ -60,7 +60,7 @@ docker compose -f docker-compose.dev.yml down
 
 项目已配置 GitHub Actions：
 
-- 推送到 `main`：构建并推送 `ghcr.io/jielumoon/rainyun-qiandao:latest`
+- 推送到 `main`：构建并推送 `ghcr.io/morecsharp/rainyun-qiandao:latest`
 - 推送 `v*` 标签：构建并推送对应版本标签
 - Pull Request：只构建验证，不推送镜像
 - 手动触发：支持在 GitHub Actions 页面运行 `Docker Image`
@@ -80,13 +80,13 @@ git push origin v3.1.0
 标签推送后，GitHub Actions 会自动构建并推送：
 
 ```text
-ghcr.io/jielumoon/rainyun-qiandao:v3.1.0
+ghcr.io/morecsharp/rainyun-qiandao:v3.1.0
 ```
 
 用户可在 `.env` 中固定版本，避免 `latest` 自动跟随主分支：
 
 ```env
-RAINYUN_IMAGE=ghcr.io/jielumoon/rainyun-qiandao:v3.1.0
+RAINYUN_IMAGE=ghcr.io/morecsharp/rainyun-qiandao:v3.1.0
 ```
 
 ## Web 面板说明

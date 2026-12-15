@@ -2,7 +2,7 @@ version: '3.8'
 
 services:
   rainyun-qiandao:
-    image: ${RAINYUN_IMAGE:-ghcr.io/jielumoon/rainyun-qiandao:latest}
+    image: ${RAINYUN_IMAGE:-ghcr.io/morecsharp/rainyun-qiandao:latest}
     container_name: rainyun-qiandao
     init: true  # 让 tini 作为 PID1
     environment:

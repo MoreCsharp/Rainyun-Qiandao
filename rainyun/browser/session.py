@@ -23,6 +23,13 @@ _DESKTOP_UA = (
     "(KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
 )
 
+# Linux 容器内 Worker 的 navigator.platform 不会继承 CDP 的 platform 覆盖，
+# 主页面必须伪装成与宿主一致的 Linux 平台，否则 worker_mismatch 门禁拒绝。
+_LINUX_UA = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+)
+
 # 注入到每个新文档（含 iframe）的 cap instrumentation 对抗脚本。
 # cap 的 challenge 会在隐藏 iframe 中运行一段环境探针，命中任一自动化特征即
 # 上报 instr_blocked。这里消除这些特征：无焦点 headless 窗口、cdc_/$cdc_ 前缀的
@@ -200,12 +207,27 @@ class BrowserSession:
         fullVersionList / platform 等）。只传 userAgent 会把
         ``navigator.userAgentData.brands`` 清空，cap 的 instrumentation 探针会
         记录 ``ua_hints_blank``，服务端据此返回 ``Blocked by instrumentation``。
-        语言也必须写成 ``zh-CN,zh``：写成 ``zh-CN,zh;q=0.9`` 时主页面
-        ``navigator.languages`` 会与 Worker 内的值不一致，触发 ``worker_mismatch``。
+
+        有两个字段 Worker 不继承 CDP 覆盖、始终取宿主原生值：
+
+        * ``platform``：主页面伪装 Win32 时，Linux 容器里 Worker 仍报
+          ``Linux x86_64``，触发 ``worker_mismatch``。因此 Linux 下整条 UA
+          与 UA-CH platform 都按 Linux 配置，Windows 下保持 Win32。
+        * ``languages``：CDP 的 acceptLanguage 只影响主页面，Worker 取系统
+          默认值。这里干脆不传 ``acceptLanguage``，两端都保持原生语言列表。
         """
 
         major, full_version = self._resolve_browser_version(driver)
-        ua = _DESKTOP_UA.format(major=major)
+        if self.linux:
+            ua = _LINUX_UA.format(major=major)
+            nav_platform = "Linux x86_64"
+            meta_platform = "Linux"
+            meta_platform_version = ""
+        else:
+            ua = _DESKTOP_UA.format(major=major)
+            nav_platform = "Win32"
+            meta_platform = "Windows"
+            meta_platform_version = "15.0.0"
         user_agent_metadata = {
             "brands": [
                 {"brand": "Chromium", "version": major},
@@ -217,8 +239,8 @@ class BrowserSession:
                 {"brand": "Not.A/Brand", "version": "24.0.0.0"},
                 {"brand": "Google Chrome", "version": full_version},
             ],
-            "platform": "Windows",
-            "platformVersion": "15.0.0",
+            "platform": meta_platform,
+            "platformVersion": meta_platform_version,
             "architecture": "x86",
             "model": "",
             "mobile": False,
@@ -231,8 +253,7 @@ class BrowserSession:
                 "Network.setUserAgentOverride",
                 {
                     "userAgent": ua,
-                    "acceptLanguage": "zh-CN,zh",
-                    "platform": "Win32",
+                    "platform": nav_platform,
                     "userAgentMetadata": user_agent_metadata,
                 },
             )
@@ -270,6 +291,8 @@ class BrowserSession:
 
     def _resolve_user_agent(self, driver: WebDriver) -> str:
         major, _ = self._resolve_browser_version(driver)
+        if self.linux:
+            return _LINUX_UA.format(major=major)
         return _DESKTOP_UA.format(major=major)
 
     def _resolve_browser_version(self, driver: WebDriver) -> tuple[str, str]:
