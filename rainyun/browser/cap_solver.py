@@ -119,6 +119,100 @@ return (function () {
 })()
 """
 
+# 复刻 cap instrumentation 的环境探针（只读采集，用于定位 instr_blocked 的具体命中项）
+_INSTR_DIAG_JS = """
+return (function () {
+  var out = {};
+  try { out.webdriver = navigator.webdriver; } catch (e) {}
+  try {
+    var d1 = Object.getOwnPropertyDescriptor(navigator, 'webdriver');
+    var d2 = Object.getOwnPropertyDescriptor(Navigator.prototype, 'webdriver');
+    out.wdOwn = !!d1;
+    out.wdProto = d2 ? {get: !!d2.get, value: String(d2.value)} : null;
+  } catch (e) { out.wdErr = String(e); }
+  try { out.hasFocus = document.hasFocus(); } catch (e) {}
+  out.outer = [window.outerWidth, window.outerHeight];
+  out.inner = [window.innerWidth, window.innerHeight];
+  out.ua = navigator.userAgent || '';
+  out.appVersion = navigator.appVersion || '';
+  out.productSub = navigator.productSub || '';
+  var names = function (o) {
+    try { return Object.getOwnPropertyNames(o); } catch (e) { return []; }
+  };
+  out.navProps = names(navigator);
+  out.docProps = names(document);
+  out.winProps = names(window);
+  try { out.htmlAttrs = document.documentElement.getAttributeNames(); } catch (e) {}
+  try { out.evalStr = Function.prototype.toString.call(eval); } catch (e) {}
+  try {
+    out.extStr = window.external && typeof window.external.toString === 'function'
+      ? window.external.toString() : '';
+  } catch (e) {}
+  try {
+    var c = document.createElement('canvas');
+    var gl = c.getContext('webgl');
+    if (gl) {
+      out.glVendor = gl.getParameter(gl.VENDOR);
+      out.glRenderer = gl.getParameter(gl.RENDERER);
+      var ext = gl.getExtension('WEBGL_debug_renderer_info');
+      if (ext) {
+        out.glUnmaskedVendor = gl.getParameter(ext.UNMASKED_VENDOR_WEBGL);
+        out.glUnmaskedRenderer = gl.getParameter(ext.UNMASKED_RENDERER_WEBGL);
+      }
+    }
+  } catch (e) {}
+  try { out.hasProcess = typeof window.process !== 'undefined'; } catch (e) {}
+  try { out.hasExposedFn = typeof window.exposedFn !== 'undefined'; } catch (e) {}
+  return out;
+})()
+"""
+
+_CAP_HASH_SEED = 650084058
+_CAP_WINDOW_PREFIX_TARGETS = (3694401681, 3574923183, 544610991)
+_CAP_WINDOW_PROP_TARGETS = (
+    4088338935, 2792098707, 559508947, 724283566, 3903690135, 846926389, 264251633,
+    276474424, 2876608267, 148199847, 1648508352, 1884159488, 3108759700, 1147639340,
+    930282017, 45348809, 3421297565, 3048084475, 1532854471, 3742327992, 728717689,
+    1997707723, 2790071556, 409949189, 1903658757, 4262054101, 4081171855, 2307832494,
+    4292002636, 3762004457, 2319281754, 393456509, 2374763160, 1919831251, 2960756027,
+    2214812264, 413917498, 3347211638, 187736210, 3754700909, 4249093096, 1769263906,
+    3798650461, 4147633066, 4240585324,
+)
+_CAP_WIN_SUFFIX_TARGETS = (3805553083, 1256124123, 2339688778)
+_CAP_NAV_TARGETS = (
+    2557437794, 2443663390, 3972573235, 3968850142, 2381321729, 2535503856, 2527715545,
+    1675761673, 1444132385, 728500616, 2691250626, 109954027, 458967841, 3323093615,
+    292223704, 1224495402, 3612176318,
+)
+_CAP_DOC_TARGETS = (
+    960410062, 3333203390, 2470484495, 1610401551, 3431757588, 255439258, 1902372930,
+    2935795665, 1753226443, 3390923747, 3845675677, 19645503,
+)
+_CAP_UA_TOKEN_TARGETS = (2853371915, 4131038448, 553226991, 2855564173)
+_CAP_HTML_ATTR_TARGETS = (3737696046, 2557437794, 2129243108)
+_CAP_WINDOW_SELF_TARGETS = (
+    2350102091, 270304391, 4121198118, 1810973461, 3510919781, 2448940564, 2402622594,
+)
+_CAP_GL_VENDOR_TARGET = 3371407668
+_CAP_GL_RENDERER_TARGET = 1836447417
+_CAP_EVAL_NATIVE_TARGET = 50230856
+_CAP_PRODUCT_SUB_TARGET = 2182728655
+
+
+def _cap_name_hash(name: str, seed: int = _CAP_HASH_SEED) -> int:
+    value = seed & 0xFFFFFFFF
+    for ch in name:
+        value ^= ord(ch)
+        value = (
+            value
+            + (value << 1)
+            + (value << 4)
+            + (value << 7)
+            + (value << 8)
+            + (value << 24)
+        ) & 0xFFFFFFFF
+    return value
+
 
 @dataclass
 class CapSolveResult:
@@ -411,9 +505,98 @@ class CapWidgetSolver:
         if entries:
             logger.info("用户 %s CAP 相关请求: %s", self.user_label, entries)
 
+    def _log_instr_diag(self) -> None:
+        """在 instr_blocked 时复刻 instrumentation 的本地环境探针并记录命中项。"""
+
+        try:
+            data = self.ctx.driver.execute_script(_INSTR_DIAG_JS) or {}
+        except WebDriverException:
+            return
+        if not isinstance(data, dict):
+            return
+
+        import re
+
+        def hits(names, targets):
+            return [n for n in (names or []) if _cap_name_hash(str(n)) in targets]
+
+        win_names = [str(n) for n in (data.get("winProps") or [])]
+        prefix_hits = []
+        for name in win_names:
+            for size in (4, 5):
+                if len(name) >= size and _cap_name_hash(name[:size]) in _CAP_WINDOW_PREFIX_TARGETS:
+                    prefix_hits.append(name)
+                    break
+        suffix_hits = []
+        for name in win_names:
+            cut = name.rfind("_")
+            if 3 < cut < len(name) - 1:
+                if _cap_name_hash(name[cut + 1:]) in _CAP_WIN_SUFFIX_TARGETS:
+                    suffix_hits.append(name)
+
+        ua = str(data.get("ua") or "")
+        app_version = str(data.get("appVersion") or "")
+        ua_hits = [
+            token for token in re.split(r"[\s/(),;]", ua + " " + app_version)
+            if token and _cap_name_hash(token) in _CAP_UA_TOKEN_TARGETS
+        ]
+        html_hits = []
+        for attr in (data.get("htmlAttrs") or []):
+            for token in re.split(r"[^a-z]+", str(attr).lower()):
+                if token and _cap_name_hash(token) in _CAP_HTML_ATTR_TARGETS:
+                    html_hits.append(str(attr))
+                    break
+        eval_str = str(data.get("evalStr") or "")
+        eval_ok = any(
+            _cap_name_hash(eval_str[i:i + 13]) == _CAP_EVAL_NATIVE_TARGET
+            for i in range(max(0, len(eval_str) - 12))
+        )
+        product_sub = str(data.get("productSub") or "")
+        gl_vendor = str(data.get("glVendor") or "")
+        gl_renderer = str(data.get("glRenderer") or "")
+        outer = data.get("outer") or []
+        report = {
+            "webdriver": data.get("webdriver"),
+            "wdOwn": data.get("wdOwn"),
+            "wdProto": data.get("wdProto"),
+            "hasFocus": data.get("hasFocus"),
+            "outer": outer,
+            "inner": data.get("inner"),
+            "headlessWindow": bool(
+                data.get("hasFocus")
+                and isinstance(outer, list)
+                and len(outer) == 2
+                and outer[0] == 0
+                and outer[1] == 0
+            ),
+            "ua": ua,
+            "productSubOk": _cap_name_hash(product_sub) == _CAP_PRODUCT_SUB_TARGET,
+            "evalNativeOk": eval_ok,
+            "glVendor": gl_vendor,
+            "glRenderer": gl_renderer,
+            "glUnmaskedVendor": data.get("glUnmaskedVendor"),
+            "glUnmaskedRenderer": data.get("glUnmaskedRenderer"),
+            "glMesaOffscreen": (
+                _cap_name_hash(gl_vendor) == _CAP_GL_VENDOR_TARGET
+                and _cap_name_hash(gl_renderer) == _CAP_GL_RENDERER_TARGET
+            ),
+            "hasProcess": data.get("hasProcess"),
+            "hasExposedFn": data.get("hasExposedFn"),
+            "winPrefixHits": prefix_hits[:10],
+            "winPropHits": hits(win_names, _CAP_WINDOW_PROP_TARGETS)[:10],
+            "winSuffixHits": suffix_hits[:10],
+            "winSelfHits": hits(win_names, _CAP_WINDOW_SELF_TARGETS)[:10],
+            "navHits": hits(data.get("navProps"), _CAP_NAV_TARGETS)[:10],
+            "docHits": hits(data.get("docProps"), _CAP_DOC_TARGETS)[:10],
+            "htmlAttrHits": html_hits[:10],
+            "uaHits": ua_hits[:10],
+        }
+        logger.info("用户 %s CAP 环境诊断: %s", self.user_label, report)
+
     def _fail(self, state: dict, reason: str, inconclusive: bool = False) -> CapSolveResult:
         detail = self._describe_errors(state)
         if detail:
+            self._log_instr_diag()
             reason = f"{reason}（CAP 错误: {detail}）"
         self._log_cap_network()
         return CapSolveResult(attempted=True, reason=reason, inconclusive=inconclusive)

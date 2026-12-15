@@ -23,6 +23,74 @@ _DESKTOP_UA = (
     "(KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
 )
 
+# 注入到每个新文档（含 iframe）的 cap instrumentation 对抗脚本。
+# cap 的 challenge 会在隐藏 iframe 中运行一段环境探针，命中任一自动化特征即
+# 上报 instr_blocked。这里消除这些特征：无焦点 headless 窗口、cdc_/$cdc_ 前缀的
+# ChromeDriver 注入变量、navigator.webdriver 以及已知的 WebDriver 遗留属性。
+_CAP_HARDENING_JS = """
+(function(){
+  try{
+    if(navigator.webdriver!==false){
+      Object.defineProperty(Navigator.prototype,'webdriver',{get:function(){return false},configurable:true});
+    }
+    if(Object.prototype.hasOwnProperty.call(navigator,'webdriver')){
+      try{delete navigator.webdriver;}catch(e){}
+    }
+  }catch(e){}
+  try{
+    Object.defineProperty(Document.prototype,'hasFocus',{value:function(){return false;},writable:true,configurable:true});
+  }catch(e){}
+  try{
+    var SEED=650084058,P=16777619;
+    var H=function(s){
+      var v=SEED>>>0;
+      for(var i=0;i<s.length;i++){v=(v^s.charCodeAt(i))>>>0;v=Math.imul(v,P)>>>0;}
+      return v;
+    };
+    var A=[3694401681,3574923183,544610991];
+    var SUFFIX=[3805553083,1256124123,2339688778];
+    var NAV=[2557437794,2443663390,3972573235,3968850142,2381321729,2535503856,2527715545,1675761673,1444132385,728500616,2691250626,109954027,458967841,3323093615,292223704,1224495402,3612176318];
+    var DOC=[960410062,3333203390,2470484495,1610401551,3431757588,255439258,1902372930,2935795665,1753226443,3390923747,3845675677,19645503];
+    var WIN=[4088338935,2792098707,559508947,724283566,3903690135,846926389,264251633,276474424,2876608267,148199847,1648508352,1884159488,3108759700,1147639340,930282017,45348809,3421297565,3048084475,1532854471,3742327992,728717689,1997707723,2790071556,409949189,1903658757,4262054101,4081171855,2307832494,4292002636,3762004457,2319281754,393456509,2374763160,1919831251,2960756027,2214812264,413917498,3347211638,187736210,3754700909,4249093096,1769263906,3798650461,4147633066,4240585324,2350102091,270304391,4121198118,1810973461,3510919781,2448940564,2402622594];
+    var scan=function(o,isWin,targets){
+      var names;
+      try{names=Object.getOwnPropertyNames(o);}catch(e){return;}
+      for(var i=0;i<names.length;i++){
+        var n=names[i],hit=false;
+        if(isWin){
+          for(var k=4;k<=5;k++){if(n.length>=k&&A.indexOf(H(n.slice(0,k)))!==-1){hit=true;break;}}
+          if(!hit){var z=n.lastIndexOf('_');if(z>3&&z<n.length-1&&SUFFIX.indexOf(H(n.slice(z+1)))!==-1)hit=true;}
+        }
+        if(!hit&&targets.indexOf(H(n))!==-1)hit=true;
+        if(hit){try{delete o[n];}catch(e){}}
+      }
+    };
+    scan(window,true,WIN);
+    scan(navigator,false,NAV);
+    scan(document,false,DOC);
+  }catch(e){}
+  try{
+    var html=document.documentElement;
+    if(html){
+      var ATTR=[3737696046,2557437794,2129243108];
+      var attrs=html.getAttributeNames();
+      for(var i=0;i<attrs.length;i++){
+        var toks=String(attrs[i]).toLowerCase().split(/[^a-z]+/);
+        for(var j=0;j<toks.length;j++){
+          if(toks[j]&&ATTR.indexOf(H(toks[j]))!==-1){try{html.removeAttribute(attrs[i]);}catch(e){}break;}
+        }
+      }
+    }
+  }catch(e){}
+  try{if(typeof window.exposedFn!=='undefined'){delete window.exposedFn;}}catch(e){}
+  try{
+    if(window.process&&(window.process.type||(window.process.versions&&window.process.versions.electron))){
+      delete window.process;
+    }
+  }catch(e){}
+})();
+"""
+
 
 @dataclass
 class RuntimeContext:
@@ -140,24 +208,15 @@ class BrowserSession:
         except Exception as exc:
             logger.warning("网络层 UA 覆盖失败，cap 人机验证可能直接失败: %s", exc)
 
-        # webdriver 必须为 false（不能缺失），这里只做兜底，正常情况下
-        # --disable-blink-features=AutomationControlled 已使其为 false
+        # 注入 cap instrumentation 对抗脚本：webdriver 必须为 false（不能缺失），
+        # 同时清理 headless 无焦点窗口签名与 ChromeDriver 残留变量
         try:
             driver.execute_cdp_cmd(
                 "Page.addScriptToEvaluateOnNewDocument",
-                {
-                    "source": (
-                        "try{"
-                        "if(navigator.webdriver!==false){"
-                        "Object.defineProperty(Navigator.prototype,'webdriver',"
-                        "{get:function(){return false},configurable:true});"
-                        "}"
-                        "}catch(e){}"
-                    )
-                },
+                {"source": _CAP_HARDENING_JS},
             )
         except Exception as exc:
-            logger.debug("webdriver 标志兜底失败: %s", exc)
+            logger.warning("cap 环境对抗脚本注入失败: %s", exc)
 
     def _resolve_user_agent(self, driver: WebDriver) -> str:
         major = "140"
